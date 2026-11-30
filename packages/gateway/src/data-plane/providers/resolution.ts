@@ -179,7 +179,7 @@ export const enumerateModelCandidates = async ({
 }> => {
   const upstreams = await getRepo().upstreams.list();
   const [createFetcherForUpstream, listedProviders] = await Promise.all([
-    createPerRequestFetcher(runtimeLocation, upstreams),
+    createPerRequestFetcher(runtimeLocation, upstreams, scheduler),
     listModelProviders(upstreamIds, upstreams),
   ]);
   const resolutionContext = {

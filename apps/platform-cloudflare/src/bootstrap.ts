@@ -8,9 +8,11 @@ import { KvImageCacheStore, type KvNamespace } from './kv-image-cache-store.ts';
 import { R2FileStore, type R2BucketLike } from './r2-file-store.ts';
 import { cloudflareSocketDial } from './socket-dial.ts';
 import { timingSafeEqual } from './timing-safe-equal.ts';
-import { FileDumpStore, initDumpBroker, initDumpStore, initExecutionCellNamespace } from '@floway-dev/gateway';
+import { FileDumpStore, initDumpBroker, initDumpStore, initExecutionCellNamespace, initNetworkBroker, initNetworkStore, SqlNetworkTracesRepo } from '@floway-dev/gateway';
 import { dumpCodec } from '@floway-dev/gateway/dump-codec';
 import type { DumpMetadata } from '@floway-dev/gateway/dump-types';
+import { networkTraceCodec } from '@floway-dev/gateway/network-codec';
+import type { NetworkTraceEvent } from '@floway-dev/gateway/network-types';
 import {
   IMAGE_CACHE_POLICY,
   initEnv,
@@ -69,5 +71,7 @@ export const bootstrapCloudflarePlatform = (env: CloudflareEnv): { db: SqlDataba
   const executionCells = new DurableObjectExecutionCellNamespace(env.EXECUTION_DO);
   initExecutionCellNamespace(executionCells);
   initDumpBroker(new ExecutionCellChannelBroker<DumpMetadata>(executionCells, dumpCodec));
+  initNetworkStore(new SqlNetworkTracesRepo(env.DB));
+  initNetworkBroker(new ExecutionCellChannelBroker<NetworkTraceEvent>(executionCells, networkTraceCodec));
   return { db: env.DB };
 };

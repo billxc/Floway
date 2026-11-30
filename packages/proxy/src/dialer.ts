@@ -10,8 +10,8 @@ import { dialSocks5 } from './protocols/socks5.ts';
 import { dialTrojan } from './protocols/trojan.ts';
 import { dialVlessTcpTls, dialVlessWsTls } from './protocols/vless.ts';
 import type { ProxyConfig } from './proxy-config.ts';
-import type { DialedSocket, DialOptions, DialResult, DialTarget, ProxyRequestTarget } from './types.ts';
-import { fetchOnStream, signalAbortReason, type DuplexStream, type HttpRequest, type TlsStream } from '@floway-dev/http';
+import type { DialedSocket, DialOptions, DialResult, DialTarget, DialTraceObserver, ProxyRequestTarget, SocketDial } from './types.ts';
+import { fetchOnStream, signalAbortReason, type DuplexStream, type FetchOnStreamObserver, type HttpRequest, type TlsStream } from '@floway-dev/http';
 
 /**
  * Open a transport-only duplex byte stream to `target.host:target.port`
@@ -19,6 +19,40 @@ import { fetchOnStream, signalAbortReason, type DuplexStream, type HttpRequest, 
  * TLS to the upstream and no HTTP/1.1 framing — so the caller is free to
  * layer those (or anything else) on top.
  */
+const instrumentDialSocket = (
+  raw: SocketDial,
+  trace: DialTraceObserver,
+): { socketDial: SocketDial; finishHandshake: () => void } => {
+  let inProxyHandshake = false;
+  const endHandshakeIfOpen = (): void => {
+    if (inProxyHandshake) {
+      inProxyHandshake = false;
+      trace.onPhaseEnd?.('proxy_handshake');
+    }
+  };
+  const socketDial: SocketDial = {
+    async connect(host, port, opts) {
+      const phase = opts?.tls ? 'outer_tls' : 'tcp_connect';
+      trace.onPhaseStart?.(phase);
+      const sock = await raw.connect(host, port, opts);
+      trace.onPhaseEnd?.(phase);
+      inProxyHandshake = true;
+      trace.onPhaseStart?.('proxy_handshake');
+      return sock;
+    },
+    async startTls(transport, opts) {
+      endHandshakeIfOpen();
+      trace.onPhaseStart?.('outer_tls');
+      const secure = await raw.startTls(transport, opts);
+      trace.onPhaseEnd?.('outer_tls');
+      inProxyHandshake = true;
+      trace.onPhaseStart?.('proxy_handshake');
+      return secure;
+    },
+  };
+  return { socketDial, finishHandshake: endHandshakeIfOpen };
+};
+
 export const dial = async (
   config: ProxyConfig,
   target: DialTarget,
@@ -30,7 +64,17 @@ export const dial = async (
       `${config.kind}: dial to ${config.host}:${config.port} → ${target.host}:${target.port} exceeded deadline of ${options.dialTimeoutMs ?? DEFAULT_DIAL_DEADLINE_MS}ms`,
       'tcp-connect',
     ),
-    innerOptions => dispatchDial(config, target, innerOptions),
+    async innerOptions => {
+      const trace = innerOptions.trace;
+      if (!trace) return await dispatchDial(config, target, innerOptions);
+      const instrumented = instrumentDialSocket(innerOptions.socketDial, trace);
+      const result = await dispatchDial(config, target, {
+        ...innerOptions,
+        socketDial: instrumented.socketDial,
+      });
+      instrumented.finishHandshake();
+      return result;
+    },
   );
 
 const withDialDeadline = async <T>(
@@ -140,12 +184,17 @@ export const runDirectConnectRequest = async (
       `direct-connect: dial to ${target.host}:${target.port} exceeded deadline of ${deadlineMs}ms`,
       'tcp-connect',
     ),
-    innerOptions => connectOrDialError(
-      innerOptions.socketDial,
-      target.host,
-      target.port,
-      { signal: innerOptions.signal },
-    ),
+    async innerOptions => {
+      innerOptions.trace?.onPhaseStart?.('tcp_connect');
+      const connected = await connectOrDialError(
+        innerOptions.socketDial,
+        target.host,
+        target.port,
+        { signal: innerOptions.signal },
+      );
+      innerOptions.trace?.onPhaseEnd?.('tcp_connect');
+      return connected;
+    },
   );
 
   try {
@@ -170,6 +219,7 @@ const runRequestOnStream = async (
     let fetchPrefix: Uint8Array | undefined;
     if (target.tls) {
       let tls: TlsStream;
+      options.trace?.onPhaseStart?.('inner_tls');
       try {
         tls = await options.socketDial.startTls(stream, {
           host: target.sni ?? target.host,
@@ -186,6 +236,7 @@ const runRequestOnStream = async (
         if (cause instanceof ProxyDialError) throw cause;
         throw new ProxyDialError('inner tls handshake to upstream failed', 'inner-tls', { cause });
       }
+      options.trace?.onPhaseEnd?.('inner_tls');
       stream = tls;
     } else {
       fetchPrefix = dialed.prefix;
@@ -202,7 +253,16 @@ const runRequestOnStream = async (
       const hostValue = target.port === defaultPort ? hostUriPart : `${hostUriPart}:${target.port}`;
       headers = [['Host', hostValue], ...headers];
     }
-    return await fetchOnStream(stream, { ...request, headers }, fetchPrefix, options.contentDecoders);
+    const trace = options.trace;
+    const httpObserver: FetchOnStreamObserver | undefined = trace
+      ? {
+          onSendRequestStart: requestBytes => trace.onPhaseStart?.('send_request', { requestBytes }),
+          onSendRequestEnd: () => trace.onPhaseEnd?.('send_request'),
+          onWaitHeadersStart: () => trace.onPhaseStart?.('wait_headers'),
+          onHeadersReceived: httpStatus => trace.onPhaseEnd?.('wait_headers', { httpStatus }),
+        }
+      : undefined;
+    return await fetchOnStream(stream, { ...request, headers }, fetchPrefix, options.contentDecoders, httpObserver);
   } catch (err) {
     // Any throw past `dial()` means the active stream will never be returned
     // to the caller. Cancel the topmost layer (the post-TLS readable when

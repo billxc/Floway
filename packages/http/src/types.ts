@@ -68,6 +68,13 @@ export interface HttpRequest {
  * this struct and lets the caller decide how to bridge to a Response (or
  * not). Use `toWebResponse` for the standard bridge.
  */
+export interface FetchOnStreamObserver {
+  onSendRequestStart?: (requestBytes: number) => void;
+  onSendRequestEnd?: () => void;
+  onWaitHeadersStart?: () => void;
+  onHeadersReceived?: (status: number) => void;
+}
+
 export interface RawHttpResponse {
   /** 3-digit HTTP status code, exactly as parsed from the status-line. */
   status: number;

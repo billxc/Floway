@@ -1,4 +1,6 @@
+import { getNetworkStore } from './network/registry.ts';
 import { getRepo } from './repo/index.ts';
+import { NETWORK_TRACE_RETENTION_MS } from './repo/network-traces-sql.ts';
 import type { ScheduledMaintenanceRepo } from './repo/types.ts';
 import { sweepExpirations } from './scheduled/expiration-sweeps.ts';
 import { scheduleModelsCacheRefreshes } from './scheduled/models-refresh.ts';
@@ -77,6 +79,8 @@ export const runScheduledMaintenance = async (
       await runSweep('spilledFiles.collect', () => collectSpilledFiles(nowMs));
       await heartbeat.assertOwned();
       await runSweep('imageCacheStore.sweepExpired', () => getImageCacheStore().sweepExpired(nowMs));
+      await heartbeat.assertOwned();
+      await runSweep('networkTraces.deleteExpired', () => getNetworkStore().deleteExpired(nowMs - NETWORK_TRACE_RETENTION_MS));
     } catch (error) {
       capture(error);
     }

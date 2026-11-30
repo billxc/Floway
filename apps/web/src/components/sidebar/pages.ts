@@ -6,6 +6,7 @@ import {
   DataPie20Color,
   DocumentText20Color,
   Gauge20Color,
+  Globe20Color,
   People20Color,
   Person20Color,
   PersonKey20Color,
@@ -66,6 +67,7 @@ export const navGroups: NavGroup[] = [
     labelKey: 'app.navigation.groups.monitor',
     items: [
       { to: '/dashboard/monitor/requests', labelKey: 'requests.title', icon: Clipboard20Color },
+      { to: '/dashboard/monitor/network', labelKey: 'monitoring.network.title', icon: Globe20Color, adminOnly: true },
       { to: '/dashboard/monitor/usage', labelKey: 'monitoring.usage.title', icon: DataPie20Color },
       { to: '/dashboard/monitor/performance', labelKey: 'monitoring.performance.title', icon: Gauge20Color },
     ],

@@ -2,7 +2,7 @@
 // and a `runProxiedRequest` orchestrator that composes dial → optional
 // TLS upgrade → fetch-on-stream over a caller-supplied `SocketDial`.
 
-export type { ProxyRequestTarget, SocketDial, TlsUpgradeOptions } from './types.ts';
+export type { DialTraceObserver, DialTracePhase, ProxyRequestTarget, SocketDial, TlsUpgradeOptions } from './types.ts';
 
 export { parseProxyUri } from './url.ts';
 

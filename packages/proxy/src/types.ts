@@ -124,6 +124,19 @@ export interface DialResult {
   prefix?: Uint8Array;
 }
 
+export type DialTracePhase =
+  | 'tcp_connect'
+  | 'outer_tls'
+  | 'proxy_handshake'
+  | 'inner_tls'
+  | 'send_request'
+  | 'wait_headers';
+
+export interface DialTraceObserver {
+  onPhaseStart?: (phase: DialTracePhase, detail?: { requestBytes?: number }) => void;
+  onPhaseEnd?: (phase: DialTracePhase, detail?: { httpStatus?: number }) => void;
+}
+
 export interface DialOptions {
   /** Runtime response codecs used by the HTTP request runners after dialing. */
   contentDecoders?: HttpContentDecoders | undefined;
@@ -132,6 +145,8 @@ export interface DialOptions {
   /** Per-call dial-stage deadline override (ms). Falls back to
    *  DEFAULT_DIAL_DEADLINE_MS when absent. */
   dialTimeoutMs?: number;
+  /** Optional per-phase lifecycle observer for network diagnostics. */
+  trace?: DialTraceObserver | undefined;
   /**
    * Platform-injected byte-stream dial primitive: a `connect` that opens a
    * duplex to a host:port and a `startTls` that upgrades an established

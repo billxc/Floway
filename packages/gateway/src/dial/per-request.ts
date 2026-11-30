@@ -1,8 +1,8 @@
-import { createFetcher } from './fetcher.ts';
 import { loadProxyCatalog } from './proxy-catalog.ts';
+import { createInstrumentedFetcher } from '../network/instrument-fetcher.ts';
 import { getRepo } from '../repo/index.ts';
 import { entryMatchesColo, isDirectFallbackId, normalizeProxyFallbackList } from '../repo/proxy-fallback-list.ts';
-import { getFetch, getHttpContentDecoders, getSocketDial } from '@floway-dev/platform';
+import { getFetch, getHttpContentDecoders, getSocketDial, type BackgroundScheduler } from '@floway-dev/platform';
 import type { Fetcher, ProxyFallbackEntry, UpstreamRecord } from '@floway-dev/provider';
 import { runDirectConnectRequest, runProxiedRequest } from '@floway-dev/proxy';
 
@@ -23,9 +23,11 @@ const createFetcherResolver = async (
   runtimeLocation: string | null,
   preFetchedUpstreams: readonly UpstreamRecord[] | undefined,
   validation: 'lazy' | 'eager',
+  backgroundScheduler?: BackgroundScheduler,
 ): Promise<(upstreamId: string) => Fetcher> => {
   const repo = getRepo();
   const upstreams = preFetchedUpstreams ?? await repo.upstreams.list();
+  const upstreamNameById = new Map(upstreams.map(u => [u.id, u.name] as const));
   const configuredById = new Map(upstreams.map(u => [u.id, u.proxyFallbackList] as const));
   const fallbackById = new Map(upstreams.map(u => [
     u.id,
@@ -61,9 +63,11 @@ const createFetcherResolver = async (
     }
     const unknown = validationList.find(entry => !isDirectFallbackId(entry.id) && !proxyById.has(entry.id));
     if (validation === 'eager' && unknown !== undefined) throw new InvalidProxyConfigurationError(`unknown proxy id in fallback list: ${unknown.id}`);
-    return createFetcher({
+    return createInstrumentedFetcher({
       repo,
+      backgroundScheduler,
       upstreamId,
+      upstreamName: upstreamNameById.get(upstreamId) ?? null,
       fallbackList: configuredById.get(upstreamId)!,
       runtimeLocation,
       proxyById,
@@ -79,12 +83,14 @@ const createFetcherResolver = async (
 export const createPerRequestFetcher = (
   runtimeLocation: string | null,
   preFetchedUpstreams?: readonly UpstreamRecord[],
-): Promise<(upstreamId: string) => Fetcher> => createFetcherResolver(runtimeLocation, preFetchedUpstreams, 'lazy');
+  backgroundScheduler?: BackgroundScheduler,
+): Promise<(upstreamId: string) => Fetcher> => createFetcherResolver(runtimeLocation, preFetchedUpstreams, 'lazy', backgroundScheduler);
 
 export const createValidatedPerRequestFetcher = (
   runtimeLocation: string | null,
   preFetchedUpstreams?: readonly UpstreamRecord[],
-): Promise<(upstreamId: string) => Fetcher> => createFetcherResolver(runtimeLocation, preFetchedUpstreams, 'eager');
+  backgroundScheduler?: BackgroundScheduler,
+): Promise<(upstreamId: string) => Fetcher> => createFetcherResolver(runtimeLocation, preFetchedUpstreams, 'eager', backgroundScheduler);
 
 // A fallback policy that no saved upstream owns, such as an edit form's
 // in-progress list. Every referenced proxy must resolve before any dial, and
@@ -93,6 +99,7 @@ export const createValidatedPerRequestFetcher = (
 export const createDetachedFetcher = async (
   rawList: readonly ProxyFallbackEntry[],
   runtimeLocation: string | null,
+  backgroundScheduler?: BackgroundScheduler,
 ): Promise<Fetcher> => {
   const list = normalizeProxyFallbackList(rawList);
   const referenced = new Set(list.filter(entry => !isDirectFallbackId(entry.id)).map(entry => entry.id));
@@ -105,9 +112,11 @@ export const createDetachedFetcher = async (
     if (!proxyById.has(id)) throw new InvalidProxyConfigurationError(`unknown proxy id in fallback list: ${id}`);
   }
 
-  return createFetcher({
+  return createInstrumentedFetcher({
     repo,
+    backgroundScheduler,
     upstreamId: null,
+    upstreamName: null,
     fallbackList: list,
     runtimeLocation,
     proxyById,

@@ -27,6 +27,13 @@
     "./dump-types": {
       "types": "./src/dump/types.ts"
     },
+    "./network-codec": {
+      "import": "./src/network/codec.ts",
+      "types": "./src/network/codec.ts"
+    },
+    "./network-types": {
+      "types": "./src/network/types.ts"
+    },
     "./migrations-dir": {
       "import": "./src/migrations-dir.ts",
       "types": "./src/migrations-dir.ts"

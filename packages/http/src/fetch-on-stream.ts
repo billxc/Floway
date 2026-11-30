@@ -4,7 +4,7 @@ import { concat, utf8Bytes } from './bytes.ts';
 import { HttpProtocolError } from './errors.ts';
 import { TCHAR, validateFieldValueBytes, validateRequestTargetBytes } from './grammar.ts';
 import { parseHttpResponse, toWebResponse } from './parser.ts';
-import type { DuplexStream, HttpContentDecoders, HttpRequest, ReplayableBody } from './types.ts';
+import type { DuplexStream, FetchOnStreamObserver, HttpContentDecoders, HttpRequest, ReplayableBody } from './types.ts';
 
 // Plaintext chunk size used when streaming the request body to the writer.
 // Each writer.write() maps 1:1 to one record on a record-framed writer, so
@@ -58,6 +58,7 @@ export const fetchOnStream = async (
   request: HttpRequest,
   prefix?: Uint8Array,
   contentDecoders?: HttpContentDecoders,
+  observer?: FetchOnStreamObserver,
 ): Promise<Response> => {
   // RFC 9110 §6.4.1: a HEAD response carries no body even when
   // Content-Length is set. Detecting that here is a one-line carve-out,
@@ -144,6 +145,7 @@ export const fetchOnStream = async (
   const headBytes = utf8Bytes(head);
 
   const writer = stream.writable.getWriter();
+  observer?.onSendRequestStart?.(headBytes.byteLength + bodyLen);
   try {
     if (prefix && prefix.byteLength > 0) {
       await writer.write(concat(prefix, headBytes));
@@ -155,6 +157,7 @@ export const fetchOnStream = async (
     } else if (request.body !== undefined) {
       await writeStreamBody(writer, request.body);
     }
+    observer?.onSendRequestEnd?.();
   } finally {
     // Release on every exit so a write rejection doesn't pin the lock —
     // Web Streams errors the stream on rejection but does NOT release the
@@ -163,5 +166,8 @@ export const fetchOnStream = async (
     writer.releaseLock();
   }
 
-  return toWebResponse(await parseHttpResponse(stream.readable), contentDecoders);
+  observer?.onWaitHeadersStart?.();
+  const raw = await parseHttpResponse(stream.readable);
+  observer?.onHeadersReceived?.(raw.status);
+  return toWebResponse(raw, contentDecoders);
 };

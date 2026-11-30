@@ -4,6 +4,8 @@ import { initDumpBroker, initDumpStore } from '../src/dump/registry.ts';
 import type { DumpStore } from '../src/dump/store-contract.ts';
 import type { DumpMetadata, StoredDumpRecord, DumpRecordId } from '../src/dump/types.ts';
 import { handleExecutionRequest } from '../src/execution/handler.ts';
+import { initNetworkBroker, initNetworkStore, type NetworkTraceBroker, type NetworkTraceStore } from '../src/network/registry.ts';
+import type { NetworkTraceEvent } from '../src/network/types.ts';
 import { initBackgroundSchedulerResolver } from '../src/runtime/background.ts';
 import { initExecutionCellNamespace } from '../src/runtime/execution.ts';
 import { isReplayableBody, toRequestInit } from '@floway-dev/http';
@@ -47,3 +49,17 @@ const noopBroker: DumpBroker = {
 };
 initDumpStore(noopStore);
 initDumpBroker(noopBroker);
+const noopNetworkStore: NetworkTraceStore = {
+  async insert(): Promise<void> { /* noop */ },
+  async list() { return []; },
+  async getById() { return null; },
+  async deleteExpired(): Promise<void> { /* noop */ },
+  async clear(): Promise<void> { /* noop */ },
+};
+initNetworkStore(noopNetworkStore);
+const noopNetworkBroker: NetworkTraceBroker = {
+  async publish(): Promise<void> { /* noop */ },
+  async closeChannel(): Promise<void> { /* noop */ },
+  subscribe(): AsyncIterable<NetworkTraceEvent> { return (async function*() {})(); },
+};
+initNetworkBroker(noopNetworkBroker);
