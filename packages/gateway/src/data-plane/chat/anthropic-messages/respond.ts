@@ -75,6 +75,9 @@ export const respondAnthropicMessages = async (
         }
         return { wire };
       },
+      isOutputFrame: frame => frame.type === 'event'
+        && frame.event.type === 'content_block_delta'
+        && (frame.event.delta.type === 'text_delta' || frame.event.delta.type === 'input_json_delta'),
       eof: () => ({ type: 'premature-eof', error: new Error(ANTHROPIC_MESSAGES_MISSING_TERMINAL_MESSAGE) }),
       failure: error => {
         // Anthropic's SSE error body uses its Messages API error types.

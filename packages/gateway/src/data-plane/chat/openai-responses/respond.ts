@@ -191,6 +191,11 @@ const openaiResponsesSseProtocol = (ctx: GatewayCtx): SseProtocol<ProtocolFrame<
         ? { wire, end: { type: event.type === 'response.failed' || upstreamFailure ? 'protocol-error' : 'completed', trailer: [done] } }
         : { wire };
     },
+    isOutputFrame: frame => frame.type === 'event' && (
+      frame.event.type === 'response.output_text.delta'
+      || frame.event.type === 'response.function_call_arguments.delta'
+      || frame.event.type === 'response.refusal.delta'
+    ),
     eof,
     failure: error => {
       if (upstreamFailure) return failedTrailer(upstreamFailure);

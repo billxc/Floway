@@ -6,10 +6,17 @@ import { type SseWritableFrame, sseCommentFrame } from '@floway-dev/protocols/co
 import type { HttpHead } from '@floway-dev/provider';
 
 export const DOWNSTREAM_KEEP_ALIVE_INTERVAL_MS = 15_000;
+export const DEFAULT_SSE_THINKING_IDLE_TIMEOUT_MS = 300_000;
+export const DEFAULT_SSE_OUTPUT_IDLE_TIMEOUT_MS = 90_000;
 
 interface SseKeepAliveOptions {
   intervalMs?: number;
   frame: SseWritableFrame;
+}
+
+interface SseIdleTimeoutOptions {
+  thinkingMs?: number;
+  outputMs?: number;
 }
 
 interface SseFinished {
@@ -21,6 +28,7 @@ type SseEnd = SseFinished | { type: 'premature-eof'; error: Error };
 
 export interface SseProtocol<T> {
   encode: (input: T) => { wire: string | null; end?: SseEnd };
+  isOutputFrame?: (input: T) => boolean;
   eof: () => SseEnd;
   failure: (error: unknown) => readonly [string, ...string[]];
 }
@@ -34,6 +42,7 @@ interface SseStreamOptions<T> {
   events: AsyncIterable<T>;
   protocol: SseProtocol<T>;
   keepAlive?: SseKeepAliveOptions;
+  idleTimeout?: SseIdleTimeoutOptions;
   downstreamAbortController: AbortController | undefined;
   settle: (outcome: SseOutcome) => void | Promise<void>;
 }
@@ -57,10 +66,13 @@ const drainSse = async <T>(
   stream: SSEStreamingApi,
   { events, protocol, downstreamAbortController }: SseStreamOptions<T>,
   keepAlive: { intervalMs: number; wire: string },
+  idleTimeout: { thinkingMs: number; outputMs: number },
 ): Promise<SseOutcome> => {
   let iterator: AsyncIterator<T> | undefined;
   let wake: (() => void) | undefined;
   let egressFailed = false;
+  let timedOut = false;
+  let hasOutput = false;
   const disconnected = () => stream.aborted || stream.closed;
   const write = async (wire: string): Promise<void> => {
     if (!disconnected()) await stream.write(wire);
@@ -81,16 +93,26 @@ const drainSse = async <T>(
       result => ready({ type: 'frame', result }),
       error => ready({ type: 'source-error', error }),
     );
+    const timeoutMs = hasOutput ? idleTimeout.outputMs : idleTimeout.thinkingMs;
+    const deadline = Date.now() + timeoutMs;
     while (!next && !disconnected()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        timedOut = true;
+        const stage = hasOutput ? 'output' : 'thinking';
+        const error = new Error(`Upstream stream idle timeout after ${Math.round(timeoutMs / 1000)}s during ${stage}`);
+        downstreamAbortController?.abort(error);
+        return { type: 'source-error', error };
+      }
       await new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, keepAlive.intervalMs);
+        const timer = setTimeout(resolve, Math.min(keepAlive.intervalMs, remaining));
         wake = () => {
           clearTimeout(timer);
           resolve();
         };
       });
       wake = undefined;
-      if (!next) await write(keepAlive.wire);
+      if (!next && Date.now() < deadline) await write(keepAlive.wire);
     }
     return disconnected() ? undefined : next;
   };
@@ -142,6 +164,8 @@ const drainSse = async <T>(
         return await finish(end);
       }
 
+      if (!hasOutput && protocol.isOutputFrame?.(next.result.value)) hasOutput = true;
+
       let output: ReturnType<SseProtocol<T>['encode']>;
       try {
         output = protocol.encode(next.result.value);
@@ -159,10 +183,17 @@ const drainSse = async <T>(
   } finally {
     if (iterator) {
       const stopped = closeIterator(iterator);
-      if (disconnected() || egressFailed) void stopped;
+      if (disconnected() || egressFailed || timedOut) void stopped;
       else await stopped;
     }
   }
+};
+
+const envTimeoutMs = (name: string, fallback: number): number => {
+  const raw = globalThis.process?.env?.[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
 export const serveSse = <T>(c: Context, options: SseStreamOptions<T>): Response => {
@@ -173,9 +204,13 @@ export const serveSse = <T>(c: Context, options: SseStreamOptions<T>): Response 
   if (!Number.isFinite(keepAlive.intervalMs) || keepAlive.intervalMs <= 0) {
     throw new Error('SSE keepalive interval must be a positive number');
   }
+  const idleTimeout = {
+    thinkingMs: options.idleTimeout?.thinkingMs ?? envTimeoutMs('FLOWAY_SSE_THINKING_IDLE_TIMEOUT_MS', DEFAULT_SSE_THINKING_IDLE_TIMEOUT_MS),
+    outputMs: options.idleTimeout?.outputMs ?? envTimeoutMs('FLOWAY_SSE_OUTPUT_IDLE_TIMEOUT_MS', DEFAULT_SSE_OUTPUT_IDLE_TIMEOUT_MS),
+  };
   prepareSseResponse(c, options.http);
   return streamSSE(c, async stream => {
-    const outcome = await drainSse(stream, options, keepAlive);
+    const outcome = await drainSse(stream, options, keepAlive, idleTimeout);
     await options.settle(outcome);
   });
 };

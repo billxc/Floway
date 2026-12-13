@@ -87,6 +87,13 @@ export const respondGeminiGenerateContent = async (
         const terminal = geminiSseTerminal(frame);
         return terminal === undefined ? { wire } : { wire, end: { type: terminal } };
       },
+      isOutputFrame: frame => frame.type === 'event'
+        && 'candidates' in frame.event
+        && (frame.event.candidates?.some(
+          candidate => candidate.content?.parts?.some(
+            part => !part.thought && (Boolean(part.text) || part.functionCall !== undefined),
+          ) ?? false,
+        ) ?? false),
       eof: () => upstreamCompleted()
         ? { type: 'completed' }
         : { type: 'premature-eof', error: new Error(GEMINI_GENERATE_CONTENT_MISSING_TERMINAL_MESSAGE) },

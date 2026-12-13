@@ -266,3 +266,89 @@ test('SSE egress closes the iterator at a protocol terminal without pulling anot
   expect(closed).toHaveBeenCalledOnce();
   expect(settle.mock.calls).toEqual([[{ type: 'protocol-error' }]]);
 });
+
+test('SSE egress aborts upstream after thinking idle timeout before output starts', async () => {
+  const time = new FakeTime();
+  const idle = createIdleSSEEvents();
+  const abortController = new AbortController();
+  const settle = vi.fn<(outcome: SseOutcome) => void>();
+
+  try {
+    const response = await requestSSE(idle.events, {
+      keepAlive: { intervalMs: 1_000, frame: sseCommentFrame('keepalive') },
+      idleTimeout: { thinkingMs: 5_000, outputMs: 1_500 },
+      downstreamAbortController: abortController,
+      settle,
+    });
+    const bodyPromise = response.text();
+    await waitForIteratorStart(idle);
+
+    // Past outputMs (1.5s), still in thinking phase -> keepalive emitted, not aborted
+    await time.tickAsync(2_000);
+    expect(abortController.signal.aborted).toBe(false);
+
+    // Reach thinkingMs (5s) -> aborted and failure emitted
+    await time.tickAsync(3_000);
+    expect(abortController.signal.aborted).toBe(true);
+    const body = await bodyPromise;
+    expect(body).toContain('data: failure\n\n');
+    expect(settle).toHaveBeenCalledOnce();
+    expect(settle.mock.calls[0]?.[0].type).toBe('source-error');
+  } finally {
+    time.restore();
+  }
+});
+
+test('SSE egress tightens idle timeout to outputMs once an output frame arrives', async () => {
+  const time = new FakeTime();
+  const abortController = new AbortController();
+  const settle = vi.fn<(outcome: SseOutcome) => void>();
+  let yieldCount = 0;
+  let pendingNext: Deferred<IteratorResult<SseFrame>> | undefined;
+
+  const events: AsyncIterable<SseFrame> = {
+    [Symbol.asyncIterator]() {
+      return {
+        next() {
+          yieldCount += 1;
+          if (yieldCount === 1) return Promise.resolve({ done: false, value: sseFrame('thinking') });
+          if (yieldCount === 2) return Promise.resolve({ done: false, value: sseFrame('answer') });
+          pendingNext = deferred<IteratorResult<SseFrame>>();
+          return pendingNext.promise;
+        },
+        return() {
+          pendingNext?.resolve(closedIteratorResult());
+          return Promise.resolve(closedIteratorResult());
+        },
+      };
+    },
+  };
+
+  try {
+    const response = await requestSSE(events, {
+      keepAlive: { intervalMs: 1_000, frame: sseCommentFrame('keepalive') },
+      idleTimeout: { thinkingMs: 10_000, outputMs: 2_000 },
+      downstreamAbortController: abortController,
+      protocol: {
+        encode: frame => ({ wire: serializeSseFrame(frame) }),
+        isOutputFrame: frame => frame.type === 'sse' && frame.data === 'answer',
+        eof: () => ({ type: 'completed' }),
+        failure: () => [serializeSseFrame(sseFrame('failure'))],
+      },
+      settle,
+    });
+    const bodyPromise = response.text();
+    await waitForMicrotasks();
+
+    // Advance 2s -> triggers outputMs (2s), well before thinkingMs (10s)
+    await time.tickAsync(2_000);
+    expect(abortController.signal.aborted).toBe(true);
+    const body = await bodyPromise;
+    expect(body).toContain('data: answer\n\n');
+    expect(body).toContain('data: failure\n\n');
+    expect(settle).toHaveBeenCalledOnce();
+    expect(settle.mock.calls[0]?.[0].type).toBe('source-error');
+  } finally {
+    time.restore();
+  }
+});

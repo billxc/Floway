@@ -75,6 +75,9 @@ export const respondOpenAIChatCompletions = async (
         }
         return { wire };
       },
+      isOutputFrame: frame => frame.type === 'event' && frame.event.choices.some(
+        ({ delta }) => Boolean(delta?.content) || (delta?.tool_calls?.length ?? 0) > 0,
+      ),
       eof: () => finishedChoices.size === expectedChoices
         ? { type: 'completed' }
         : { type: 'premature-eof', error: new Error('OpenAI Chat Completions stream ended before all choices finished.') },
