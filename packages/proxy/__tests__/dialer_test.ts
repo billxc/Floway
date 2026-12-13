@@ -104,11 +104,11 @@ describe('runProxiedRequest — post-dial teardown', () => {
 });
 
 describe('runDirectConnectRequest', () => {
-  const makeSocketDial = (responseHead: string, connect: () => void = () => {}, startTls = vi.fn(async () => noopStream())): {
+  const makeSocketDial = (responseHead: string, connect: () => void = () => {}, startTls: SocketDial['startTls'] = vi.fn(async () => noopStream())): {
     socketDial: SocketDial;
     written: () => string;
     closeCalls: () => number;
-    startTls: ReturnType<typeof vi.fn>;
+    startTls: SocketDial['startTls'];
   } => {
     let writeBuf = new Uint8Array(0);
     let closes = 0;
@@ -197,6 +197,24 @@ describe('runDirectConnectRequest', () => {
         verifyHost: '192.0.2.10',
       }),
     );
+    expect(direct.closeCalls()).toBe(1);
+  });
+
+  it('enforces dialTimeoutMs on stalled inner TLS handshakes', async () => {
+    const direct = makeSocketDial('', () => {}, vi.fn<SocketDial['startTls']>((_transport, opts) => new Promise((_, reject) => {
+      opts.signal?.addEventListener('abort', () => reject(opts.signal?.reason), { once: true });
+    })));
+
+    const failure = runDirectConnectRequest(
+      { host: '192.0.2.10', port: 443, tls: true },
+      { method: 'GET', path: '/v1/models', headers: [] },
+      { socketDial: direct.socketDial, dialTimeoutMs: 50 },
+    );
+
+    await expect(failure).rejects.toMatchObject({
+      name: 'ProxyDialError',
+      stage: 'inner-tls',
+    });
     expect(direct.closeCalls()).toBe(1);
   });
 });

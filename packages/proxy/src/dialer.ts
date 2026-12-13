@@ -154,8 +154,9 @@ export type RunDirectConnectRequestOptions = DialOptions;
  * response body (decrypted, transfer-encoding decoded).
  *
  * The dial-stage deadline applies to dial + outer-TLS + proxy-handshake
- * combined; once `dial()` returns the inner-TLS handshake and the
- * upstream's response time are unbounded by this options surface.
+ * combined, and separately bounds the inner-TLS handshake; once TLS is
+ * established the upstream's response time is unbounded by this options
+ * surface.
  */
 export const runProxiedRequest = async (
   config: ProxyConfig,
@@ -220,14 +221,22 @@ const runRequestOnStream = async (
     if (target.tls) {
       let tls: TlsStream;
       options.trace?.onPhaseStart?.('inner_tls');
+      const deadlineMs = options.dialTimeoutMs ?? DEFAULT_DIAL_DEADLINE_MS;
       try {
-        tls = await options.socketDial.startTls(stream, {
-          host: target.sni ?? target.host,
-          verifyHost: target.verifyHost ?? target.sni ?? target.host,
-          alpn: target.alpn,
-          prefix: dialed.prefix,
-          signal: options.signal,
-        });
+        tls = await withDialDeadline(
+          options,
+          () => new ProxyDialError(
+            `inner tls handshake to ${target.host}:${target.port} exceeded deadline of ${deadlineMs}ms`,
+            'inner-tls',
+          ),
+          async innerOptions => await options.socketDial.startTls(stream, {
+            host: target.sni ?? target.host,
+            verifyHost: target.verifyHost ?? target.sni ?? target.host,
+            alpn: target.alpn,
+            prefix: dialed.prefix,
+            signal: innerOptions.signal,
+          }),
+        );
       } catch (cause) {
         // The dialer's framing pump can surface a typed ProxyDialError
         // (CONNECT 4xx, VLESS bad-version, SS auth fail, …) into the
