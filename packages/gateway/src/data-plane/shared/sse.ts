@@ -7,7 +7,7 @@ import type { HttpHead } from '@floway-dev/provider';
 
 export const DOWNSTREAM_KEEP_ALIVE_INTERVAL_MS = 15_000;
 export const DEFAULT_SSE_THINKING_IDLE_TIMEOUT_MS = 300_000;
-export const DEFAULT_SSE_OUTPUT_IDLE_TIMEOUT_MS = 90_000;
+export const DEFAULT_SSE_OUTPUT_IDLE_TIMEOUT_MS = 300_000;
 
 interface SseKeepAliveOptions {
   intervalMs?: number;
